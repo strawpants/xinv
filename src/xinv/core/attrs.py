@@ -7,13 +7,13 @@ from collections import namedtuple
 from xinv.core.logging import xinvlogger 
 
 #centrally define the xinv attributes
-_xinvtype=namedtuple("_xinvtype","unk_co aux_co grp_id_co grp_seq_co N COV rhs solest stdsolest x0 ltpl sigma0 nobs npara")
+_xinvtype=namedtuple("_xinvtype","unk_co aux_co grp_id_co grp_seq_co N COV REG rhs solest stdsolest x0 ltpl sigma0 alpha nobs npara")
 
-xinv_tp=_xinvtype("unk_coord","aux_coord","group_id_coord","group_seq_coord","N","COV", "rhs","solest","solest_std","aprioriVec","ltPl","sigma0","nobs","npara")
+xinv_tp=_xinvtype("unk_coord","aux_coord","group_id_coord","group_seq_coord","N","COV","REG", "rhs","solest","solest_std","aprioriVec","ltPl","sigma0","alpha","nobs","npara")
 
 
-_xinvstate=namedtuple("_xinvstate","linked unlinked init apri post symU symL cholU cholL")
-xinv_st=_xinvstate("linked","unlinked","initial","apriori","posteriori","SymUpper","SymLower","CholeskyUpper","CholeskyLower")
+_xinvstate=namedtuple("_xinvstate","linked unlinked init apri post symU symL cholU cholL BsymU BsymL")
+xinv_st=_xinvstate("linked","unlinked","initial","apriori","posteriori","SymUpper","SymLower","CholeskyUpper","CholeskyLower",'BlockSymUpper','BlockSymLower')
 
 
 def xinv_attrs(xitype,xistate,xidescr):
@@ -40,6 +40,14 @@ def N_attrs(lower=0):
 
     return xinv_attrs(xinv_tp.N,state,"Normal matrix")
 
+def REG_attrs(lower=0):
+    if lower == 0:
+        state=xinv_st.symU
+    else:
+        state=xinv_st.symL
+
+    return xinv_attrs(xinv_tp.REG,state,"Regularization matrix")
+
 def Chol_attrs(lower=0):
     if lower == 0:
         state=xinv_st.cholU
@@ -57,18 +65,22 @@ def cov_attrs(lower=0):
 def islower(mat):
     """Determine if the xinv_type_str is a lower triangular matrix"""
     state=mat.attrs['xinv_state']
-    if state == xinv_st.symL or state == xinv_st.cholL :
+    if state in [xinv_st.symL,xinv_st.cholL,xinv_st.BsymL] :
         return 1
-    elif state == xinv_st.symU or state == xinv_st.cholU :
+    elif state in [xinv_st.symU,xinv_st.cholU,xinv_st.BsymU] :
         return 0
     else:
-        raise ValueError(f"Unknown xinv state: {state}. Must be one of {xinv_st.symL}, {xinv_st.symU}, {xinv_st.cholL}, {xinv_st.cholU}")
+        raise ValueError(f"Unknown xinv state: {state}. Must be one of {xinv_st.symL}, {xinv_st.symU}, {xinv_st.cholL}, {xinv_st.cholU}, {xinv_st.BsymU}, {xinv_st.BsymL}")
 
 def ltpl_attrs(state=xinv_st.apri):
     return xinv_attrs(xinv_tp.ltpl,state,"Least squares cost function values")
 
 def sigma0_attrs(state=xinv_st.apri):
     return xinv_attrs(xinv_tp.sigma0,state,"apriori/posteriori standard deviation error scale")
+
+def alpha_attrs(state=xinv_st.init):
+    return xinv_attrs(xinv_tp.alpha,state,"Initial regularization matrix scale factor")
+
 
 def nobs_attrs():
     return xinv_attrs(xinv_tp.nobs,xinv_st.init,"number of original observations")
@@ -106,9 +118,9 @@ def find_component(dsneq,component):
         compname=[ky for ky in components if "xinv_type" in dsneq[ky].attrs and dsneq[ky].attrs['xinv_type'] == component ]
         return dsneq[compname[0]]
     except KeyError:
-        raise KeyError(f"Cannot find {component} component in NEQ dataset")
+        raise KeyError(f"Cannot find {component} component in dataset")
     except IndexError:
-        raise KeyError(f"Cannot find {component} component in NEQ dataset")
+        raise KeyError(f"Cannot find {component} component in dataset")
 
 def find_components(dsneq,components):
     out=[]
@@ -155,10 +167,9 @@ def find_xinv_coords(dsneq,exclude=None,include=None,state=None):
     return xinvcoords
 
 def find_xinv_unk_coord(dsneq):
-
     xunk_co=find_xinv_coords(dsneq,include=[xinv_tp.unk_co],state=xinv_st.linked)
-    if len(xunk_co)> 1:
-        raise ValueError("Ambiguous linked unknown coordinate found")
+    if len(xunk_co) != 1 :
+        raise ValueError("No or ambiguous linked unknown coordinate found")
     return next(iter(xunk_co.values()))
 
 def find_xinv_group_coords(dsneq):
@@ -223,6 +234,9 @@ def link(davar):
     """
     change_state(davar,xinv_st.linked)
 
+def is_linked(davar):
+    return get_state(davar) == xinv_st.linked
+
 def change_state(davar,state):
     """
     Change the state of a variable to a new state
@@ -282,3 +296,5 @@ def get_type(davar,raiseError=True):
             raise ValueError("No xinv_type attribute found")
         else:
             return None
+
+

@@ -4,7 +4,7 @@
 import xarray as xr
 import numpy as np
 from xinv.fwd import FwdOpbase
-from xinv.core.grouping import expand_as_group
+from xinv.core.grouping import build_group_index
 
 class FwdStackOp(FwdOpbase):
     def __init__(self,fwdops=None,cache=False,unknown_dim="xinv_unk"):
@@ -20,15 +20,25 @@ class FwdStackOp(FwdOpbase):
     def _jacobian_impl(self,**kwargs):
         """Creates the Jacobian of the forward operator"""
         jacobian=None
+        grpcos=[]
         for stack_id,fwdop in enumerate(self._fwdops):
             #get Jacobian and add a multindex holding its stackid
             jacobian_i=fwdop.jacobian(**kwargs)
-            jacobian_i=expand_as_group(jacobian_i,group_dim=fwdop._unkdim,stack_dim=self._unkdim)
+            #jacobian_i=expand_as_group(jacobian_i,group_dim=fwdop._unkdim,stack_dim=self._unkdim)
+            grpcos.append(jacobian_i[fwdop._unkdim])
+            indx=jacobian_i.get_index(fwdop._unkdim)
+
+            #strip away coordinates/index and rename dimension to prepare for concat operation
+            jacobian_i=jacobian_i.reset_index(fwdop._unkdim,drop=True).rename_dims({fwdop._unkdim:self._unkdim})
+            
             if jacobian is None:
                 jacobian=jacobian_i
             else:
                 #Not really memory friendly at the moment, but ok for now
                 jacobian=xr.concat([jacobian,jacobian_i],dim=self._unkdim)
+        
+        mi=build_group_index(grpcos,name=self._unkdim)
+        jacobian=jacobian.assign_coords(xr.Coordinates.from_pandas_multiindex(mi,self._unkdim))
         return jacobian
 
     def append(self,fwdop):
@@ -39,4 +49,6 @@ class FwdStackOp(FwdOpbase):
             self._obsdim=fwdop._obsdim
 
         self._fwdops.append(fwdop)
-        
+
+    def __getitem__(self,ithop):
+        return self._fwdops[ithop]

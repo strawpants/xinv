@@ -2,10 +2,41 @@
 ## Copyright (c) 2025 Roelof Rietbroek, r.rietbroek@utwente.nl
 import numpy as np
 import xarray as xr
-from xinv.core.attrs import find_component, get_xunk_size_coname, group_id_attrs, group_seq_attrs,find_xinv_coords, xunk_coords_attrs,xinv_tp,xinv_st
+from xinv.core.attrs import find_component, get_xunk_size_coname, group_id_attrs, group_seq_attrs,find_xinv_coords, xunk_coords_attrs,xinv_tp,xinv_st,unlink,is_linked
 import pandas as pd
-from xinv.core.logging import xinvlogger
+from xinv.core.logging import xinvlogger,deprecated
+from xinv.core.tools import find_ilocs,find_unk_idxv2,select
+import re
 
+
+def build_group_index(grpcoords,name='xinv_unk'):
+    """
+        Build a Pandas MultiIndex by using the input coordinates as independent levels, whilst 
+    """
+        
+    #create levels
+    levels=[]
+    level_len=[]
+    names=[]
+    
+    for co in grpcoords:
+        levels.append(np.append(co.values,None))
+        level_len.append(co.size)
+        names.append(co.name)
+    nlev=len(level_len)
+    co_ln=np.sum(level_len)
+    
+    codes=np.full([nlev,co_ln],-1)
+    #plugin the slices for the appropriate levels
+    shft=0
+    for i,lev in enumerate(level_len):
+        codes[i,shft:shft+lev]=np.arange(lev)
+        shft+=lev
+    
+    return pd.MultiIndex(levels=levels,codes=codes,names=names)
+    
+
+@deprecated("You shouldn't be using old group style coordinates in this version anymore")
 def find_group_coords(dsneq,grpdim=None,assoc_coords=None):
     """
     Find the group id and sequence coordinates in a dataset
@@ -18,13 +49,13 @@ def find_group_coords(dsneq,grpdim=None,assoc_coords=None):
     Returns
         
     -------
-    (group_id_co,group_seq_co) : xr.DataArray
-        The group id and seq coordinate or (None,None) if not found
+    (group_id_co,group_seq_co,group_assoc_co) : xr.DataArray
+        The group id and seq coordinate or (None,None,None) if not found
     
     """
     group_id_co=None
     group_seq_co=None
-    
+    group_asso_co=None 
     #try to find heuristically by naming
     if grpdim is not None:
         for k,var in dsneq.variables.items():
@@ -39,10 +70,16 @@ def find_group_coords(dsneq,grpdim=None,assoc_coords=None):
             group_seq_co=find_component(dsneq,xinv_tp.grp_seq_co)
         except KeyError:
             pass
-        
+    #check if they are currently linked
+    if group_seq_co is not None and group_id_co is not None:
+        if not( is_linked(group_seq_co) and is_linked(group_id_co)):
+            #reset
+            group_seq_co=None
+            group_id_co=None
+            
     #try to find the associated coordinates found in the group_id
-    group_asso_co={}
     if group_id_co is not None:
+        group_asso_co={}
         for asso_co_name in np.unique(group_id_co):
 
             if asso_co_name in dsneq:
@@ -57,6 +94,7 @@ def find_group_coords(dsneq,grpdim=None,assoc_coords=None):
         
     return group_id_co,group_seq_co,group_asso_co
 
+@deprecated("You shouldn't be using old group style coordinates in this version anymore")
 def build_group_coord(data,dim='xinv_unk',group_id_name="xinv_grp_id",group_seq_name="xinv_grp_seq"):
    
     if type(data) == xr.DataArray:
@@ -74,6 +112,7 @@ def build_group_coord(data,dim='xinv_unk',group_id_name="xinv_grp_id",group_seq_
     grpcoord[group_seq_name].attrs.update(group_seq_attrs(state=xinv_st.linked))
     return grpcoord
 
+@deprecated("expand_as_group is deprecated, use as_group instead")
 def expand_as_group(dsin,group_dim,group_id_dim="xinv_grp_id",group_seq_dim="xinv_grp_seq",stack_dim=None):
     """
     Expand a DataArray or Dataset along a group dimension, adding a group_id_dim and group_seq_dim to the dataset
@@ -101,28 +140,63 @@ def expand_as_group(dsin,group_dim,group_id_dim="xinv_grp_id",group_seq_dim="xin
         
 
     """
-    dsout=dsin.expand_dims(dim=group_id_dim).rename({group_dim:group_seq_dim}).assign_coords({group_id_dim:(group_id_dim,[group_dim]),group_seq_dim:(group_seq_dim,np.arange(len(dsin[group_dim])))})
+
+    dsout=dsin.expand_dims(dim=group_id_dim,axis=None).rename({group_dim:group_seq_dim}).assign_coords({group_id_dim:(group_id_dim,[group_dim]),group_seq_dim:(group_seq_dim,np.arange(len(dsin[group_dim])))})
     if type(dsout) == xr.DataArray:
         dsout=dsout.to_dataset()
     # dsout=dsout.rename({group_dim:group_seq_dim})
-
     #For retrieval purposes later: copy the original parameters back to the old dimension
     dsout=dsout.assign_coords({group_dim:dsin[group_dim]})
-    
     # add xinv attributes to mark the original coordinates as unlinked
     dsout[group_dim].attrs.update(xunk_coords_attrs(state="unlinked"))    
     dsout[group_id_dim].attrs.update(group_id_attrs(state="linked"))
     dsout[group_seq_dim].attrs.update(group_seq_attrs(state="linked"))
-
     if stack_dim is not None:
         dsout=dsout.stack({stack_dim:[group_id_dim,group_seq_dim]})
         dsout[stack_dim].attrs.update(xunk_coords_attrs(state="linked"))
-    
+        
+        #possibly rename dangling transpose dimensions
+        dimrename={}
+        for dim in dsout.dims:
+            if dim == group_dim+'_' and dim not in dsout.coords:
+                dimrename[dim]=stack_dim+"_"
+        if dimrename:
+            dsout=dsout.rename_dims(dimrename)
+        
+
+        #possibly fix the order of some matrices which may now be transposed ue to the stacking
     return dsout
 
+# def add_level(dsin,arg=None,**kwargs):
+    # """
+        # Expand the index to a multiindex (or add an additional level) with a new groupnamer and value
+    # """
+    # #extract mapping either from arg or from kwargs arguments
+    # if type(arg) is dict and len(arg) == 1:
+        # group_name,group_value=next(iter(arg.items()))
+    # elif len(kwargs) == 1:
+        # group_name,group_value=next(iter(kwargs.items()))
+    # else:
+        # raise ValueError("No or ambigious group mapping provided. use either named arguments group_name=group_value, or a provide a dictionary with the mapping")
 
+    # dsout=dsin.copy()
+    
+    # #get the current unknown index
+    # unkdim,_=dsin.xi.unknown_dim()
+    # unk_idx=dsin.get_index(unkdim)
 
-def get_group(dsneq,groupname):
+    # dftmp = unk_idx.to_frame()
+
+    # # Insert new level at specified location
+    # dftmp.insert(0, group_name, group_value)
+
+    # # Convert back to MultiIndex
+    # dsout=dsout.assign_coords({unkdim:pd.MultiIndex.from_frame(dftmp)})
+    # #set attrs
+    # dsout[unkdim].attrs.update(xunk_coords_attrs(state="linked"))
+    # return dsout
+
+def get_group(dsneq,level_name):
     """
     Retrieve a parameter group from a Dataset which contains a Normal equation system or solution thereof
     Parameters
@@ -137,73 +211,25 @@ def get_group(dsneq,groupname):
         The subset of the input which is valid for the groupname
 
     """
-    xinvcoords=find_xinv_coords(dsneq)
-    try:
-        if type(dsneq.indexes[groupname]) == pd.MultiIndex:
-            groupismindex=True
-        else:
-            groupismindex=False
-    except: 
-        groupismindex=False
+    dsout=select(dsneq,**{level_name:None},inverse=True)
+    newidx=dsout[level_name].data
+    unkdim,unkdim_=dsneq.xi.unknown_dim()
+    # dsout=dsout.reset_index(unkdim).drop_vars([name for name in self.index.names if name != level_name]).rename({unkdim:level_name}).set_xindex(level_name)
+    dsout=dsout.reset_index(unkdim,drop=True).rename_dims({unkdim:level_name}).assign_coords({level_name:newidx})
 
-    #create an index vector of the data asssociated with the groupname
-    
-    #find the group id and sequence dimensions
-    group_id_name=find_component(dsneq,xinv_tp.grp_id_co).name
-    group_seq_name=find_component(dsneq,xinv_tp.grp_seq_co).name
-    
-    
-    grpidx=dsneq[group_id_name] == groupname
-    
-    try:
-        unkdim=find_component(dsneq,xinv_tp.rhs).dims[0]
-    except KeyError:
-        unkdim=find_component(dsneq,xinv_tp.solest).dims[0]
-    unkdim_=f"{unkdim}_"
-
-    try:
-        try:
-            find_component(dsneq,xinv_tp.N)
-        except KeyError:
-            #ok so try find a covariance matrix
-            find_component(dsneq,xinv_tp.COV)
-        #extract the relevant subsections
-        dsout=dsneq[{unkdim:grpidx.data,unkdim_:grpidx.data}] 
-        rename={unkdim:groupname,unkdim_:groupname+"_"}
-        hasmatrix=True
-    except KeyError:
-        #neither N or COV was found
-        dsout=dsneq[{unkdim:grpidx.data}] 
-        rename={unkdim:groupname}
-        hasmatrix=False
-
-    
-    groupcoord=dsout[groupname][dsout[group_seq_name]]
-    
-    #multindex and all levels must be dropped
-    dropvars=[nm for nm in dsout.get_index(unkdim).names]
-    dropvars.append(unkdim)
-    if groupismindex:
-        #also add all levels of the group to drop
-        dropvars.extend([nm for nm in dsout.get_index(groupname).names])
-
-    #also drop the groupname varibale (will be readded later)
-    dropvars.append(groupname)
-    dsout=dsout.drop_vars(dropvars).rename(rename)
-    #extract the relevant original coordinate components
-    if groupismindex:
-        groupcoord=pd.MultiIndex.from_tuples(groupcoord.data,names=dsneq.get_index(groupname).names)
-        groupcoord=xr.Coordinates.from_pandas_multiindex(groupcoord,dim=groupname)
-        dsout=dsout.assign_coords(groupcoord)
-    else:
-
-        dsout=dsout.assign_coords({groupname:(groupname,groupcoord.data)})
-    #possibly rebuild the multindex if the original group was a multindex
-    #add xinv attributes
-    dsout[groupname].attrs.update(xunk_coords_attrs(state=xinv_st.linked))
-
+    if unkdim_ is not None:
+        dsout=dsout.rename_dims({unkdim_:level_name+"_"})
+    idx=dsout.get_index(level_name)
+    levnamekey=level_name+"_levels"
+    if levnamekey in dsout and type(idx) == pd.Index:
+        #build sub multiindex
+        midx=pd.MultiIndex.from_tuples(idx,names=dsout[levnamekey].data)
+        dsout=dsout.reset_index(level_name,drop=True).drop_vars(levnamekey).assign_coords(xr.Coordinates.from_pandas_multiindex(midx,level_name))
+    #reassgin attributes
+    dsout[level_name].attrs.update(xunk_coords_attrs(state=xinv_st.linked))
     return dsout
 
+@deprecated("reindex_groups uses outdated group coordinate structures")
 def reindex_groups(dsneq,group_dim=None,assoc_coords=None):
     """
     Rebuilds the groups,sequences into a multiIndex of a dataset containing a Normal equation system or solution thereof (e.g. read from a file)
@@ -262,28 +288,22 @@ def reindex_groups(dsneq,group_dim=None,assoc_coords=None):
     return dsneq
 
 
-def rename_groups(dsneq,grpmap):
-    #try to find a group id and sequence dimensions
-    group_id_co,group_seq_co,_=find_group_coords(dsneq)
-    if group_id_co is None or group_seq_co is None:
-        raise RuntimeError("Group id and sequence coordinates can not be found from xinv attributes, no consistent renaming possible")
-    #first remap the coordinate names themselves
-    dsneq=dsneq.rename(grpmap)
-    #figure out the linked unknown parameter dimensions
+def rename_groups(dsneq,grpmap=None,**kwargs):
+    if grpmap is not None and len(kwargs) != 0:
+        raise ValueError("Either supply a mapping as a dictionary of named arguments according to the levels to be renamed")
+    
+    if len(kwargs) >=1:
+        grpmap=kwargs
 
-    xinvcoords=find_xinv_coords(dsneq,include=xinv_tp.unk_co,state=xinv_st.linked)
-    unk_name=next(iter(xinvcoords.keys()))
-    dsneq=dsneq.reset_index(unk_name) 
-    for grp,grpnew in grpmap.items():
-        dsneq[group_id_co.name]=xr.where(dsneq[group_id_co.name] == grp,grpnew,dsneq[group_id_co.name])
-        #update attributes
-        dsneq[group_id_co.name].attrs.update(group_id_attrs(state=xinv_st.linked))
-    #rebuild the index
+    unkdim,_=dsneq.xi.unknown_dim()
+    xinv_idx=dsneq.get_index(unkdim)
+    xinv_idx=xinv_idx.set_names(grpmap)
+    dsneq=dsneq.reset_index(unkdim,drop=True).assign_coords(xr.Coordinates.from_pandas_multiindex(xinv_idx,unkdim))
+    dsneq[unkdim].attrs.update(xunk_coords_attrs(state=xinv_st.linked))
+    return dsneq
 
 
-    return reindex_groups(dsneq)
-
-
+@deprecated("You shouldn't be using old group style coordinates in this version anymore")
 def split_as_groups(dsneq,group_ids:xr.DataArray,stack_dim=None):
     """
     """
