@@ -1,6 +1,10 @@
 
 import xarray as xr
 from sparse import COO
+import re
+import pandas as pd
+from xinv.core.attrs import xunk_coords_attrs,xinv_st
+
 
 def coo_serialize(ds):
     """
