@@ -60,6 +60,20 @@ class InverseDsAccessor:
         return self.find_xinv_type(xinv_tp.N)
     
     @property
+    def NCR(self):
+        """
+          Returns the current normal matrixi/covariance or regularization matrix variable if it exists (None) otherwise
+        """
+        matvar=self.find_xinv_type(xinv_tp.N)
+        if matvar is None:
+            matvar= self.find_xinv_type(xinv_tp.COV)
+       
+        if matvar is None:
+            matvar= self.find_xinv_type(xinv_tp.REG)
+        
+        return matvar
+
+    @property
     def COV(self):
         """
           Returns the current Covariance  matrix variable if it exists (None) otherwise

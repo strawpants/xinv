@@ -14,6 +14,14 @@ from scipy.linalg.blas import dtrsm,dsyrk,dsymm
 import ctypes
 from enum import Enum
 
+
+
+def xrdeepcopy(davar,order='C'):
+        daoutvar=davar.copy(deep=True)
+        if type(davar.data) == np.ndarray:
+            daoutvar.data=davar.data.copy(order=order)
+        return daoutvar
+
 class MemLayout(Enum):
     F_cont = 1
     C_cont = 0

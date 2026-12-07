@@ -6,6 +6,9 @@ from sparse import as_coo # needed to embed sparse arrays in xarray
 import xarray as xr
 from xinv.core.attrs import xinv_st,ltpl_attrs,sigma0_attrs,cov_attrs,islower
 import numpy as np
+from functools import partial
+from xinv.linalg.inplace import xrdeepcopy
+
 
 class BlockBy:
     """
@@ -30,9 +33,26 @@ class BlockBy:
         return len(self._grps)
 
     def __iter__(self):
+
         for uniq_grp in self._grps:
             #extract a diagonal sub block from the source system
-            yield uniq_grp,self._dssrc.xi.sel(**{self._grplev:uniq_grp})        
+            dssub=self._dssrc.xi.sel(**{self._grplev:uniq_grp})        
+            # possibly remove blockiness from matrix type
+            try:
+                dssub.xi.N.attrs=dssub.xi.N.attrs.copy()
+                ncstate=dssub.xi.N.attrs['xinv_state']
+                if ncstate == xinv_st.BsymU:
+                    dssub.xi.N.attrs['xinv_state']=xinv_st.symU
+                elif ncstate == xinv_st.BsymL:
+                    dssub.xi.N.attrs['xinv_state']=xinv_st.symL
+            except:
+                raise ValueError("Cannot retrieve xinv_state from input system")
+            
+            #expand blocks to dense form
+            if hasattr(dssub.xi.N.data,'todense'):
+                dssub.xi.N.data=dssub.xi.N.data.todense()
+
+            yield uniq_grp,dssub        
         
     def solve(self):
         """
@@ -260,5 +280,71 @@ class BlockBy:
         dsout[Nname]=([fwdop._unkdim,fwdop._unkdim+"_"],spmat,outattr)
         
         return dsout
+    
+    def fix(self,**kwargs):
+        
+        npara=xrdeepcopy(self._dssrc.xi.npara)
+
+        def update_npara(dspre,dspost):
+            nonlocal npara
+            npara[()]-=dspre.xi.unknown_size()-dspost.xi.unknown_size()
+
+        dsout=self._apply_Block_Unary("fix",admin_callback=update_npara,**kwargs)
+        dsout[npara.name]=npara
+
+        return dsout
+
+    def _apply_Block_Unary(self,operation,admin_callback=None,**kwargs):
 
         
+        unkdim,unkdim_=self._dssrc.xi.unknown_dim()
+        dsouts=[]
+        blocks=[] 
+        dropvars=None
+        outidx=None
+        
+        for grp,dsub in self:
+            #Apply block operation
+            dsblock=getattr(dsub.xi,operation)(**kwargs)
+            
+            if admin_callback is not None:
+                #possibly retrieve info from individual blocks
+                admin_callback(dsub,dsblock)
+
+            if outidx is None:
+                outidx=dsblock.get_index(unkdim)
+            else:
+                outidx=outidx.append(dsblock.get_index(unkdim))
+            if dropvars is None:
+                Matname=dsblock.xi.NCR.name
+                dropvars=[Matname,dsblock.xi.ltpl.name,dsblock.xi.sigma0.name,dsblock.xi.nobs.name,dsblock.xi.npara.name]
+            blocks.append(dsblock[Matname].data)
+            dsouts.append(dsblock.drop_vars(dropvars))
+        #assemble result in large sparsei block diagonal system
+        
+        dsout=xr.concat(dsouts,dim=unkdim)
+        
+        #add blockdiagonal matrix
+        spmat=as_coo(block_diag(blocks,format='coo'))
+        
+        outattr=self._dssrc.xi.NCR.attrs.copy()
+        #copy the input arguments by default
+        dsout[Matname]=([unkdim,unkdim_],spmat,outattr)
+    
+        #copy npara, assets per default
+        npara=self._dssrc.xi.npara.copy()
+        dsout[npara.name]=npara
+        sigma0=self._dssrc.xi.sigma0.copy()
+        dsout[sigma0.name]=sigma0
+        nobs=self._dssrc.xi.nobs.copy()
+        dsout[nobs.name]=nobs
+        ltpl=self._dssrc.xi.ltpl.copy()
+        dsout[ltpl.name]=ltpl
+
+
+        return dsout
+
+
+
+        
+
