@@ -41,21 +41,21 @@ def mirror_symmetric(N:xr.DataArray):
     The input matrix N is overwritten with its mirrored version.
     """
     lower=islower(N)
-    if i_lower:
+    #if lower:
         #extract and mirror lower triangular matrix (mirroring is needed because a resorting may move elements from upper to lower triangle)
-        N.data[()]=np.tril(N.data, k=-1) + np.tril(N.data, k=-1).T
-    else:
-        #extract and mirror upper triangular matrix
-        N.data[()]=np.triu(N.data, k=1) + np.triu(N.data, k=1).T
+    #    N.data[()]=np.tril(N.data, k=-1) + np.tril(N.data, k=-1).T
+    #else:
+    #    #extract and mirror upper triangular matrix
+    #    N.data[()]=np.triu(N.data, k=1) + np.triu(N.data, k=1).T
 
-    # if lower:
-        # # Fill upper triangle
-        # i_lower = np.tril_indices(N.shape[0], -1)
-        # N.data[i_lower[1], i_lower[0]] = N.data[i_lower]
-    # else:
-        # # Fill lower triangle
-        # i_upper = np.triu_indices(N.shape[0], 1)
-        # N.data[i_upper[1], i_upper[0]] = N.data[i_upper]
+    if lower:
+        # Fill upper triangle
+        i_lower = np.tril_indices(N.shape[0], -1)
+        N.data[i_lower[1], i_lower[0]] = N.data[i_lower]
+    else:
+        # Fill lower triangle
+        i_upper = np.triu_indices(N.shape[0], 1)
+        N.data[i_upper[1], i_upper[0]] = N.data[i_upper]
     
     return N
 

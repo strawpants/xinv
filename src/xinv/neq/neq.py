@@ -2,7 +2,7 @@
 ## Copyright (c) 2025 Roelof Rietbroek, rietbroek@utwente.nl
 
 
-from xinv.core.attrs import ltpl_attrs,sigma0_attrs,N_attrs,rhs_attrs,nobs_attrs,npara_attrs,xinv_tp,x0_attrs
+from xinv.core.attrs import ltpl_attrs,sigma0_attrs,N_attrs,rhs_attrs,nobs_attrs,npara_attrs,xinv_tp,x0_attrs,islower
 from xinv.core.logging import xinvlogger
 
 import numpy as np
@@ -59,7 +59,74 @@ def zeros(rhsdims,coords,lower=0,norder='C'):
 
 
     
+def assemble(N=None,rhs=None,x0=None,sigma0=None,ltpl=None,nobs=None,npara=None):
+    """
+        Assemble a neq normal equation system from separate components
+        and make sure the attributes are set correctly
+    """
 
+    #figure out dimension names, sizes and coordinates
+    unk_dim=None
+
+    #prefer extracting dime,coordinate info from the right hand side
+    if rhs is not None:
+        unk_dim=rhs.dims[0]
+        unk_size=rhs.sizes[unk_dim]
+        coords=rhs.coords        
+    elif N is not None:
+        unk_dim=N.dims[0]
+        unk_size=rhs.sizes[unk_dim]
+        coords=N.coords
+        # note only a single right hand side with zeros assumed
+    else:
+        raise ValueError("You must specify N, and/or rhs, when calling assemble")
 
     
+    # possibly fallback to zeros if not provided
+    unk_dim_=unk_dim+"_"
+    if N is None:
+        nshape=(unk_size,unk_size)
+        N=xr.DataArray(np.zeros(nshape),dims=[unk_dim,unk_dim_])
+        lower=0
+    else:
+        lower=islower(N)
+
+    if rhs is None:
+        rhsshape=(unk_size)
+        rhs=xr.DataArray(np.zeros(rhsshape),dims=[unk_dim])
+
+    if x0 is None:
+        x0=xr.zeros_like(rhs)
+
+    # shape of the auxiliary dimensions
+    auxshape=rhs.shape[1:]
+    auxdims=rhs.dims[1:]
+
+    if sigma0 is None:
+        sigma0=xr.DataArray(np.ones(auxshape),dims=auxdims)
+
+    if ltpl is None:
+        ltpl=xr.DataArray(np.zeros(auxshape),dims=auxdims)
+
+
+    if npara is None:
+        npara=unk_size*xr.DataArray(np.ones(auxshape),dims=auxdims)
+
+    if nobs is None:
+        nobs=unk_size*xr.DataArray(np.ones(auxshape),dims=auxdims)
+
     
+    dsneq=xr.Dataset(dict(N=N,rhs=rhs,x0=x0,ltpl=ltpl,nobs=nobs,npara=npara,sigma0=sigma0),coords=coords)
+    
+    
+    #add attributes
+    dsneq.N.attrs.update(N_attrs(lower))
+    dsneq.rhs.attrs.update(rhs_attrs())
+    dsneq.x0.attrs.update(x0_attrs())
+    dsneq.ltpl.attrs.update(ltpl_attrs('apriori'))
+    dsneq.sigma0.attrs.update(sigma0_attrs('apriori'))
+    dsneq.nobs.attrs.update(nobs_attrs())
+    dsneq.npara.attrs.update(npara_attrs())
+
+    
+    return dsneq 
